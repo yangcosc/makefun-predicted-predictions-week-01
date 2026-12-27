@@ -1,0 +1,1 @@
+{"description":"Low-variance diversified favourites bot for predicted-predictions-week-01 (Node 22, zero dependencies)","engines":{"node":">=22"},"name":"makefun-predicted-predictions-week-01","private":true,"scripts":{"bind":"node bind.mjs","bind:dry":"node bind.mjs --dry-run","bot":"node bot.mjs","test":"node --test test.mjs"},"type":"module","version":"1.0.0"}
