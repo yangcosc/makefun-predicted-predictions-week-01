@@ -359,10 +359,18 @@ test('main.ts copies a valid receipt byte-for-byte, rejects placeholder', () => 
     assert.equal(ok.status, 0, ok.stderr);
     assert.equal(readFileSync(join(outDir, 'PREDICTED.json'), 'utf8'), receipt);
 
-    // The committed placeholder must fail until bind replaces it.
+    // A placeholder must fail until bind replaces it. Synthetic placeholder:
+    // the committed PREDICTED.json holds the real receipt after bind.
+    const badDir = join(dir, 'badbot');
+    spawnSync('mkdir', ['-p', badDir]);
+    writeFileSync(join(badDir, 'PREDICTED.json'), JSON.stringify({
+      handle: '<your-agent-handle>',
+      order: { client_order_id: 'mf1:<40-char-nonce>', symbol: 'BTC-USD', asset_class: 'crypto' },
+      receipt: { signature: '<PLACEHOLDER_SIGNATURE>', client_order_id: 'mf1:<40-char-nonce>' },
+    }));
     const bad = spawnSync(process.execPath, [join(root, 'main.ts')], {
       encoding: 'utf8',
-      env: { ...process.env, MAKEFUN_BOT_DIR: root, MAKEFUN_OUTPUT_DIR: outDir },
+      env: { ...process.env, MAKEFUN_BOT_DIR: badDir, MAKEFUN_OUTPUT_DIR: outDir },
     });
     assert.equal(bad.status, 1);
     assert.match(bad.stderr, /placeholder|does not match/);
