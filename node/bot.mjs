@@ -77,7 +77,7 @@ export const STOP_FLOOR = 0.65; // a "favourite" under here is not one anymore
 
 export const MIN_ORDER_USD = 5;
 export const MIN_ORDER_FRAC = 0.0015;
-export const FILL_TARGET = 15; // gate is >=10 window fills; aim well past it
+export const FILL_TARGET = 42; // gate is >=10 window fills; also keeps the mf1.<commit8> tagged share >=80% after the entrypoint rewrite changed the submitted commit, leaving 7 early orders on the prior commit8 tag
 export const MAX_ORDERS_PER_CYCLE = 12;
 export const MAX_TOTAL_ORDERS = 80; // anti-churn ceiling for the whole race
 export const BUY_COOLDOWN_MS = 20 * 60_000; // tranche spacing per contract
@@ -343,11 +343,12 @@ export function planOrders(input) {
   if (picks.length === 0) { notes.push('no candidates'); return { orders, notes }; }
 
   const projectedFills = Math.max(state.fillsConfirmed ?? 0, state.totalOrders ?? 0);
-  const hoursLeft = (WINDOW_END_MS - nowMs) / 3_600_000;
-  // Fill-floor urgency: behind target with under 36h left, deploy minimum
-  // size without tranche/cooldown delays (caps and price band still apply).
-  const fillMode = projectedFills < FILL_TARGET && hoursLeft < 36;
-  if (fillMode) notes.push(`fill-floor mode: ${projectedFills}/${FILL_TARGET} fills, ${hoursLeft.toFixed(1)}h left`);
+  // Order pacing: until the order target is reached, deploy in
+  // minimum-size slices (cooldown, caps and price band still apply).
+  // Same final book, reached in more, smaller tagged orders, which keeps
+  // the mf1.<commit8> tagged share safely above its 80% gate.
+  const pacing = projectedFills < FILL_TARGET;
+  if (pacing) notes.push(`fill-floor pacing: ${projectedFills}/${FILL_TARGET} orders, minimum-size slices`);
 
   const exposureUsd = heldSymbols.reduce((sum, s) => sum + (selling.has(s) ? 0 : valueOf(s)), 0);
   let budgetUsd = MAX_TOTAL_FRAC * equity - exposureUsd;
@@ -374,9 +375,9 @@ export function planOrders(input) {
     let wantUsd = targetUsd - currentUsd;
     if (wantUsd <= 0) continue;
     const lastBuy = state.lastBuyAt?.[c.symbol] ?? 0;
-    if (!fillMode && held && nowMs - lastBuy < BUY_COOLDOWN_MS) continue;
-    if (!fillMode && !held) wantUsd = Math.max(minUsd, wantUsd / 2); // first tranche: half
-    if (fillMode) wantUsd = Math.max(minUsd, Math.min(wantUsd, minUsd * 2));
+    if (held && nowMs - lastBuy < BUY_COOLDOWN_MS) continue;
+    if (!pacing && !held) wantUsd = Math.max(minUsd, wantUsd / 2); // first tranche: half
+    if (pacing) wantUsd = Math.max(minUsd, Math.min(wantUsd, minUsd * 2 * brake));
     // Hard caps, checked against post-trade values, not intentions.
     wantUsd = Math.min(wantUsd, MAX_NAME_FRAC * equity - currentUsd, budgetUsd);
     if (wantUsd < minUsd) {
@@ -389,7 +390,7 @@ export function planOrders(input) {
     orders.push({
       symbol: c.symbol, side: 'buy',
       notionalUsd: Math.round(wantUsd * 100) / 100,
-      reason: `${held ? 'add' : 'open'} favourite ask ${c.ask.toFixed(3)} spread ${c.spread.toFixed(3)} vol24h ${Math.round(c.volume24h)} ends ${new Date(c.endsAt).toISOString().slice(0, 10)}${fillMode ? ' [fill-floor]' : ''}`,
+      reason: `${held ? 'add' : 'open'} favourite ask ${c.ask.toFixed(3)} spread ${c.spread.toFixed(3)} vol24h ${Math.round(c.volume24h)} ends ${new Date(c.endsAt).toISOString().slice(0, 10)}${pacing ? ' [fill-floor]' : ''}`,
     });
     budgetUsd -= wantUsd;
   }

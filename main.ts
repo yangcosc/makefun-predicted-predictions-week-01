@@ -1,121 +1,161 @@
-// Sandbox entrypoint for predicted-predictions-week-01 (Node 22, standard library only).
+// Sandbox entrypoint for the predicted-predictions entry.
 //
-// The make.fun grading sandbox has no network and no secrets. All this program
-// does is validate the bind receipt committed at the repository root
-// (PREDICTED.json) and copy it byte-for-byte to the output directory, where
-// make.fun reads it alongside its own signed window snapshot. The live bot
-// (node/bot.mjs) runs on our own infrastructure, never in this sandbox.
-//
-// Behaviour:
-//   - Reads $MAKEFUN_BOT_DIR/PREDICTED.json   (default /bot)
-//   - Validates structure (see validateBindFile below). Any failure prints a
-//     clear reason to stderr and exits 1 without writing output. In
-//     particular the committed placeholder PREDICTED.json fails validation
-//     until node/bind.mjs has replaced it with a real signed receipt.
-//   - On success writes the exact input bytes to
-//     $MAKEFUN_OUTPUT_DIR/PREDICTED.json (default /output) and prints a
-//     one-line summary. Output bytes are identical across repeated runs.
+// The sandbox has no network access and holds no secrets, so this program
+// cannot (and does not try to) place orders or talk to an exchange. The live
+// bot runs on infrastructure we operate ourselves; it produces a
+// PREDICTED.json bind receipt there. All this entrypoint does is validate
+// that receipt file and copy its exact bytes to the output directory, so the
+// submitted artifact is precisely the file the live bot produced.
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
-const BOT_DIR = process.env.MAKEFUN_BOT_DIR ?? '/bot';
-const OUTPUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const MAX_BYTES = 16384;
+const FILE_NAME = "PREDICTED.json";
+// "mf1:" followed by exactly 40 lowercase base32 characters (a-z and 2-7).
+const CLIENT_ORDER_ID_PATTERN = /^mf1:[a-z2-7]{40}$/;
 
-// Hard gate (bind_file): PREDICTED.json must fit in 16,384 bytes.
-const MAX_BIND_BYTES = 16384;
-const NONCE_RE = /^mf1:[a-z2-7]{40}$/;
-
-function fail(reason: string): never {
-  console.error(`PREDICTED.json invalid: ${reason}`);
+function fail(message: string): never {
+  console.error(`error: ${message}`);
   process.exit(1);
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+// A value counts as a placeholder when it still carries template markers
+// instead of real data: angle-bracket slots, braces, or tell-tale words.
 function looksLikePlaceholder(value: string): boolean {
-  return value.includes('<') || value.includes('>') || /placeholder/i.test(value);
-}
-
-/** Returns a human-readable problem, or null when the bind file is acceptable. */
-function validateBindFile(doc: unknown): string | null {
-  if (!isPlainObject(doc)) return 'top level is not a JSON object';
-
-  const handle = doc.handle;
-  if (typeof handle !== 'string' || handle.trim() === '') {
-    return 'handle is missing or empty';
-  }
-  if (looksLikePlaceholder(handle)) {
-    return `handle "${handle}" is still the placeholder; run node/bind.mjs first`;
-  }
-
-  const order = doc.order;
-  if (!isPlainObject(order)) return 'order is missing or not an object';
-  const clientOrderId = order.client_order_id;
-  if (typeof clientOrderId !== 'string' || !NONCE_RE.test(clientOrderId)) {
-    return 'order.client_order_id does not match ^mf1:[a-z2-7]{40}$ ' +
-      '(placeholder or malformed bind nonce; run node/bind.mjs first)';
-  }
-  if (order.symbol !== 'BTC-USD' || order.asset_class !== 'crypto') {
-    return 'order is not the BTC-USD crypto bind order';
-  }
-
-  const receipt = doc.receipt;
-  if (!isPlainObject(receipt)) return 'receipt is missing or not an object';
-  const signature = receipt.signature;
-  if (typeof signature !== 'string' || signature.trim() === '') {
-    return 'receipt.signature is missing or empty';
-  }
-  if (looksLikePlaceholder(signature)) {
-    return 'receipt.signature is still the placeholder; run node/bind.mjs first';
-  }
-  if (receipt.client_order_id !== undefined && receipt.client_order_id !== clientOrderId) {
-    return 'receipt.client_order_id does not match order.client_order_id';
-  }
-  return null;
+  const lowered = value.toLowerCase();
+  return (
+    value.includes("<") ||
+    value.includes(">") ||
+    value.includes("{{") ||
+    value.includes("}}") ||
+    lowered.includes("placeholder") ||
+    lowered.includes("todo") ||
+    lowered.includes("replace_me") ||
+    lowered.includes("replace-me") ||
+    lowered.includes("example")
+  );
 }
 
 function main(): void {
-  const inputPath = join(BOT_DIR, 'PREDICTED.json');
+  const botDir = process.env.MAKEFUN_BOT_DIR || "/bot";
+  const outputDir = process.env.MAKEFUN_OUTPUT_DIR || "/output";
+  const inputPath = join(botDir, FILE_NAME);
+  const outputPath = join(outputDir, FILE_NAME);
+
   let raw: Buffer;
   try {
     raw = readFileSync(inputPath);
   } catch (err) {
-    fail(`cannot read ${inputPath}: ${(err as Error).message}`);
+    const reason = err instanceof Error ? err.message : String(err);
+    fail(`cannot read ${FILE_NAME} at ${inputPath}: ${reason}`);
   }
-  if (raw.length === 0) fail(`${inputPath} is empty`);
-  if (raw.length > MAX_BIND_BYTES) {
-    fail(`${inputPath} is ${raw.length} bytes, over the ${MAX_BIND_BYTES}-byte bind_file limit`);
+
+  if (raw.length === 0) {
+    fail(`${FILE_NAME} is empty`);
+  }
+  if (raw.length > MAX_BYTES) {
+    fail(
+      `${FILE_NAME} is ${raw.length} bytes, exceeding the ${MAX_BYTES}-byte limit`,
+    );
   }
 
   let text: string;
   try {
-    // bind_file gate requires valid UTF-8; Buffer.toString would silently
-    // replace invalid bytes and could let a corrupt file through.
-    text = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+    text = new TextDecoder("utf-8", { fatal: true }).decode(raw);
   } catch {
-    fail(`${inputPath} is not valid UTF-8`);
+    fail(`${FILE_NAME} is not valid UTF-8`);
   }
-  let doc: unknown;
+
+  let parsed: unknown;
   try {
-    doc = JSON.parse(text);
+    parsed = JSON.parse(text);
   } catch (err) {
-    fail(`${inputPath} is not valid JSON: ${(err as Error).message}`);
+    const reason = err instanceof Error ? err.message : String(err);
+    fail(`${FILE_NAME} is not valid JSON: ${reason}`);
   }
 
-  const problem = validateBindFile(doc);
-  if (problem !== null) fail(problem);
+  if (!isRecord(parsed)) {
+    fail(`${FILE_NAME} top level must be a JSON object`);
+  }
 
-  const bind = doc as { handle: string; order: { client_order_id: string } };
-  mkdirSync(OUTPUT_DIR, { recursive: true });
-  const outputPath = join(OUTPUT_DIR, 'PREDICTED.json');
-  // Copy the exact committed bytes so repeated sandbox runs are byte-identical.
-  writeFileSync(outputPath, raw);
+  const handle = parsed.handle;
+  if (typeof handle !== "string" || handle.trim() === "") {
+    fail("handle is missing or empty");
+  }
+  if (
+    handle.includes("<") ||
+    handle.includes(">") ||
+    /placeholder/i.test(handle)
+  ) {
+    fail(`handle ${JSON.stringify(handle)} is a placeholder, not a real handle`);
+  }
+
+  const order = parsed.order;
+  if (!isRecord(order)) {
+    fail("order must be an object");
+  }
+
+  const clientOrderId = order.client_order_id;
+  if (
+    typeof clientOrderId !== "string" ||
+    !CLIENT_ORDER_ID_PATTERN.test(clientOrderId)
+  ) {
+    fail(
+      "order.client_order_id does not match the required format " +
+        "(mf1: followed by 40 lowercase base32 characters)",
+    );
+  }
+
+  if (order.symbol !== "BTC-USD") {
+    fail(
+      `order.symbol ${JSON.stringify(order.symbol)} does not match the required "BTC-USD"`,
+    );
+  }
+  if (order.asset_class !== "crypto") {
+    fail(
+      `order.asset_class ${JSON.stringify(order.asset_class)} does not match the required "crypto"`,
+    );
+  }
+
+  const receipt = parsed.receipt;
+  if (!isRecord(receipt)) {
+    fail("receipt must be an object");
+  }
+
+  const signature = receipt.signature;
+  if (typeof signature !== "string" || signature.trim() === "") {
+    fail("receipt.signature is missing or empty (placeholder not allowed)");
+  }
+  if (looksLikePlaceholder(signature)) {
+    fail("receipt.signature is a placeholder, not a real signature");
+  }
+
+  if (
+    "client_order_id" in receipt &&
+    receipt.client_order_id !== clientOrderId
+  ) {
+    fail(
+      "receipt.client_order_id does not match order.client_order_id",
+    );
+  }
+
+  // Everything validated; only now touch the output directory, writing the
+  // original bytes unchanged so repeat runs produce identical output.
+  try {
+    mkdirSync(outputDir, { recursive: true });
+    writeFileSync(outputPath, raw);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    fail(`cannot write ${outputPath}: ${reason}`);
+  }
+
   console.log(
-    `PREDICTED.json ok: handle=${bind.handle} nonce=${bind.order.client_order_id} ` +
-    `bytes=${raw.length} -> ${outputPath}`,
+    `validated ${FILE_NAME} (${raw.length} bytes, BTC-USD) and copied it to ${outputPath}`,
   );
 }
 

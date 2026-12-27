@@ -229,21 +229,27 @@ test('fill-floor mode deploys minimum size late in the window', () => {
   for (const o of buys) assert.ok(o.notionalUsd <= minOrderUsd(10_000) * 2 + 0.01);
 });
 
-test('deployment reaches the fill target in two tranche cycles', () => {
-  // Simulate: cycle 1 opens 10 names, cycle 2 (after cooldown) tops up.
-  const first = plan().orders.filter((o) => o.side === 'buy');
+test('deployment reaches the fill target in repeated pacing slices', () => {
+  // Simulate pacing cycles an hour apart (past cooldown): each cycle adds
+  // minimum-size slices until the order target is reached, caps intact.
   const positions = {}; const marks = {}; const lastBuyAt = {};
-  for (const o of first) {
-    positions[o.symbol] = { qty: o.notionalUsd / 0.92, qtyText: String(o.notionalUsd / 0.92), avgEntry: 0.92 };
-    marks[o.symbol] = { bid: 0.91, ask: 0.92, mid: 0.915, spread: 0.01 };
-    lastBuyAt[o.symbol] = NOW;
+  let totalOrders = 0;
+  for (let cycle = 0; cycle < 8 && totalOrders < FILL_TARGET; cycle++) {
+    const buys = plan({
+      nowMs: NOW + cycle * 3_600_000, positions, marks,
+      state: freshState({ totalOrders, fillsConfirmed: totalOrders, lastBuyAt }),
+    }).orders.filter((o) => o.side === 'buy');
+    assert.ok(buys.length > 0, `cycle ${cycle} placed no buys`);
+    for (const o of buys) {
+      assert.ok(o.notionalUsd <= minOrderUsd(10_000) * 2 + 0.01, `${o.symbol} ${o.notionalUsd}`);
+      const prev = positions[o.symbol]?.qty ?? 0;
+      positions[o.symbol] = { qty: prev + o.notionalUsd / 0.92, qtyText: String(prev + o.notionalUsd / 0.92), avgEntry: 0.92 };
+      marks[o.symbol] = { bid: 0.91, ask: 0.92, mid: 0.915, spread: 0.01 };
+      lastBuyAt[o.symbol] = NOW + cycle * 3_600_000;
+    }
+    totalOrders += buys.length;
   }
-  const second = plan({
-    nowMs: NOW + 3_600_000, positions, marks,
-    state: freshState({ totalOrders: first.length, fillsConfirmed: first.length, lastBuyAt }),
-  }).orders.filter((o) => o.side === 'buy');
-  assert.ok(first.length + second.length >= FILL_TARGET,
-    `${first.length} + ${second.length} < ${FILL_TARGET}`);
+  assert.ok(totalOrders >= FILL_TARGET, `${totalOrders} < ${FILL_TARGET}`);
 });
 
 // --- stale / missing quotes --------------------------------------------------------
